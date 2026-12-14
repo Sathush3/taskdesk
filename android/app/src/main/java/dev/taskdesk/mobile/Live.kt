@@ -13,6 +13,19 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** A ticket alone does not open the page. Keep it through failed upgrades, but never replay it after connecting. */
+internal class LiveNavigation(url: String?) {
+    var pending = url
+        private set
+    var generation = 0
+        private set
+
+    fun begin(): Int = ++generation
+    fun opened(attempt: Int) {
+        if (attempt == generation) pending = null
+    }
+}
+
 /**
  * The server browser's live view, the pure parts (tested in LiveTest): what the WebSocket /browser/<profile> sends
  * (server/browser.ts, the same messages as ios/Taskdesk/LiveBrowserView.swift), what the app sends back, and where the
