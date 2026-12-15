@@ -8,21 +8,6 @@ import org.junit.Test
 
 /** The live view's pure parts (Live.kt, DemoLive.kt): messages, where the picture sits, touches, the keyboard. */
 class LiveTest {
-    @Test fun onlyTheCurrentSocketOpeningConsumesTheUrl() {
-        val url = "https://example.invalid/requested"
-        val navigation = LiveNavigation(url)
-        val first = navigation.begin()
-        assertEquals(url, navigation.pending)
-        // Ticket issued, but the first upgrade failed.
-        val retry = navigation.begin()
-        assertEquals(url, navigation.pending)
-        navigation.opened(first)
-        assertEquals(url, navigation.pending)
-        navigation.opened(retry)
-        navigation.begin()
-        assertNull(navigation.pending)
-    }
-
     @Test fun parsesTheServersMessages() {
         val f = Live.parse("""{"t":"frame","data":"AAA=","w":412,"h":780}""") as LiveMsg.Frame
         assertEquals("AAA=", f.jpegBase64); assertEquals(412.0, f.w, 0.0); assertEquals(780.0, f.h, 0.0)

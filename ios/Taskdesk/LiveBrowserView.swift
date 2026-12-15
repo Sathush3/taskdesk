@@ -48,33 +48,6 @@ extension API {
     }
 }
 
-/// A ticket alone does not open the page. Keep it through failed upgrades, but never replay it after connecting.
-struct LiveNavigation {
-    private(set) var pending: String?
-    private(set) var generation = 0
-
-    @discardableResult mutating func begin() -> Int {
-        generation += 1
-        return generation
-    }
-
-    mutating func opened(_ attempt: Int) {
-        if attempt == generation { pending = nil }
-    }
-}
-
-private final class LiveSocketDelegate: NSObject, URLSessionWebSocketDelegate {
-    let opened: @MainActor @Sendable () -> Void
-
-    init(opened: @escaping @MainActor @Sendable () -> Void) { self.opened = opened }
-
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
-        Task { @MainActor in opened() }
-    }
-
-    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {}
-}
-
 @MainActor
 final class LiveBrowser: ObservableObject {
     @Published var frame: UIImage?
@@ -92,12 +65,12 @@ final class LiveBrowser: ObservableObject {
     let video = LiveVideoPeer()
 
     private let api: API
-    private var navigation: LiveNavigation
+    private var startURL: String?
     private var task: URLSessionWebSocketTask?
     private var session: URLSession?
     private var closed = false
     private var running = false
-    private var generation: Int { navigation.generation }
+    private var generation = 0
     /// The last "Fit" sent: the phone's screen area for the page (nil = the server's own size).
     private var fit: CGSize?
     /// How far the picture is zoomed in on the phone (frames are made sharper for it).
@@ -105,7 +78,7 @@ final class LiveBrowser: ObservableObject {
 
     init(api: API, url: String?) {
         self.api = api
-        navigation = LiveNavigation(pending: url)
+        startURL = url
         video.toServer = { [weak self] m in
             var msg = m
             msg["t"] = "rtc"
@@ -129,7 +102,7 @@ final class LiveBrowser: ObservableObject {
     func stop() {
         running = false
         closed = true
-        navigation.begin() // Ignore callbacks from the closed socket.
+        generation += 1
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
         session?.invalidateAndCancel()
@@ -142,22 +115,22 @@ final class LiveBrowser: ObservableObject {
     private var demo: DemoLive?
 
     private func connect() async {
-        let gen = navigation.begin()
         if api.pairing.isDemo {
-            let d = DemoLive(startURL: navigation.pending, onState: { [weak self] s in self?.apply(.state(s)) },
+            let d = DemoLive(startURL: startURL, onState: { [weak self] s in self?.apply(.state(s)) },
                              onFrame: { [weak self] img in self?.frame = img; self?.page = DemoLive.size; self?.status = "Connected" }, // i18n-ignore: shown through tr()
                              onFocus: { [weak self] f in self?.focus = f })
             demo = d
-            navigation.opened(gen)
+            startURL = nil
             d.show()
             return
         }
+        generation += 1
+        let gen = generation
         status = "Connecting…" // i18n-ignore: shown through tr()
         do {
-            let path = try await api.browserTicket(url: navigation.pending)
+            let path = try await api.browserTicket(url: startURL)
             guard !closed, gen == generation, let req = api.liveSocketRequest(path) else { return }
-            let delegate = LiveSocketDelegate { [weak self] in self?.navigation.opened(gen) }
-            let s = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            let s = URLSession(configuration: .default)
             let t = s.webSocketTask(with: req)
             t.maximumMessageSize = 32 * 1024 * 1024 // a sharp frame of a big iPad screen is a few MB
             session?.invalidateAndCancel()
@@ -202,12 +175,16 @@ final class LiveBrowser: ObservableObject {
                 let parsed = text.flatMap(LiveBrowser.parse)
                 Task { @MainActor in
                     guard let self, gen == self.generation else { return }
+                    // A ticket alone doesn't open the page. Keep the URL until the socket connects.
+                    if self.startURL != nil { self.startURL = nil }
                     if let parsed { self.apply(parsed) }
                     self.receive(t, gen)
                 }
             case .failure:
                 Task { @MainActor in
                     guard let self, gen == self.generation, !self.closed else { return }
+                    // A successful upgrade can drop before the first message. Don't reopen that page.
+                    if (t.response as? HTTPURLResponse)?.statusCode == 101 { self.startURL = nil }
                     self.status = "Disconnected, connecting again…" // i18n-ignore: shown through tr()
                     self.retry(after: 2, gen)
                 }

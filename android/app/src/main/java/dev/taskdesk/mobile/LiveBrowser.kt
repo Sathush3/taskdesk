@@ -42,13 +42,13 @@ class LiveBrowser(private val api: Api, startUrl: String?, private val demo: Boo
     /** The video's receiving end (a WebView, made by the screen); null = frames only. */
     var video: LiveVideo? = null
 
-    private val navigation = LiveNavigation(startUrl)
+    private var startUrl: String? = startUrl
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var socket: WebSocket? = null
     private var demoLive: DemoLive? = null
     private var running = false
     private var closed = false
-    private val generation get() = navigation.generation
+    private var generation = 0
     private var seq = 0L
     private var fit: Pair<Float, Float>? = null
     private var desktop = false
@@ -71,7 +71,7 @@ class LiveBrowser(private val api: Api, startUrl: String?, private val demo: Boo
     fun stop() {
         running = false
         closed = true
-        navigation.begin() // Ignore callbacks from the closed socket.
+        generation++
         retry?.cancel()
         socket?.close(1001, null)
         socket = null
@@ -83,27 +83,25 @@ class LiveBrowser(private val api: Api, startUrl: String?, private val demo: Boo
     fun dispose() { stop(); scope.cancel() }
 
     private fun connect() {
-        val gen = navigation.begin()
+        val gen = ++generation
         status.value = "Connecting…"
         if (demo) {
-            demoLive = DemoLive(navigation.pending, { m -> if (gen == generation) apply(m) }) { name ->
+            demoLive = DemoLive(startUrl, { m -> if (gen == generation) apply(m) }) { name ->
                 val bmp = runCatching { assets?.open("demo/live-$name.jpg")?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
                 if (bmp != null && gen == generation) {
                     frame.value = bmp
                     if (fit == null) page.value = DemoLive.W.toFloat() to DemoLive.H.toFloat()
                     status.value = "Connected"
                 }
-            }.also { navigation.opened(gen); it.start() }
+            }.also { startUrl = null; it.start() }
             return
         }
         scope.launch {
             try {
-                val path = api.browserTicket(navigation.pending)
-                if (closed || gen != generation) return@launch
-                val request = api.liveSocketRequest(path)
+                val path = api.browserTicket(startUrl)
                 if (closed || gen != generation) return@launch
                 socket?.cancel()
-                socket = client.newWebSocket(request, Listener(gen))
+                socket = client.newWebSocket(api.liveSocketRequest(path), Listener(gen))
                 // Sent now, they wait in the socket until it is open.
                 fit?.let { sendFit(it.first, it.second) } ?: if (desktop) sendFit(null, null) else Unit
                 sendSize()
@@ -124,7 +122,8 @@ class LiveBrowser(private val api: Api, startUrl: String?, private val demo: Boo
 
     private inner class Listener(private val gen: Int) : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            scope.launch { navigation.opened(gen) }
+            // A ticket alone doesn't open the page. Keep the URL through failed upgrades.
+            scope.launch { if (gen == generation) startUrl = null }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
