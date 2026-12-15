@@ -130,6 +130,7 @@ export function ServerBrowser({
   // Fit by default: the page fills the picture area (the window, the docked pane; on a phone the mobile site).
   const [fit, setFit] = useState(true);
   const ws = useRef<WebSocket | null>(null);
+  const tabsFrom = useRef<WebSocket | null>(null);
   const img = useRef<HTMLImageElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const pc = useRef<RTCPeerConnection | null>(null);
@@ -390,6 +391,7 @@ export function ServerBrowser({
             const before = stateRef.current?.tabs ?? [];
             const now = new Set((m as State).tabs.map((x) => x.id));
             for (const gone of before) if (!now.has(gone.id) && /^https?:/.test(gone.url)) closedTabs.current = [gone.url, ...closedTabs.current].slice(0, 25);
+            tabsFrom.current = s;
             stateRef.current = m as State;
             setState(m as State);
             setAddress(m.url === 'about:blank' ? '' : m.url);
@@ -512,23 +514,22 @@ export function ServerBrowser({
     [send],
   );
   // The address to open (a card's sign-in page, ⇧B on a task): once the tab list is known.
-  const pendingUrl = useRef<string | null | undefined>(startUrl ?? (manual ? null : undefined));
+  const pendingUrl = useRef<{ url: string | null; task: string | null } | undefined>(manual ? { url: null, task: taskId } : undefined);
   useEffect(() => {
-    if (!startUrl) return;
-    // Already connected (preloaded): open it now; else once the tab list is known.
-    if (stateRef.current) openUrl(startUrl);
-    else pendingUrl.current = startUrl;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (startUrl) pendingUrl.current = { url: startUrl, task: taskRef.current };
+    else if (pendingUrl.current?.url) pendingUrl.current = undefined;
   }, [startUrl, openSeq]);
   // Another task opened in the app: its last tab.
   const shownFor = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!state) return;
+    if (pendingUrl.current && pendingUrl.current.task !== taskId) pendingUrl.current = undefined;
+    // The last tab list stays visible during reconnect. Wait for the new socket's list before sending.
+    if (!state || ws.current?.readyState !== WebSocket.OPEN || tabsFrom.current !== ws.current) return;
     const mine = tabsOf(state, taskId);
     const key = `${taskId}|${manual}`; // ⇧B on a task is a new step too (opens a tab for it)
     const firstTime = shownFor.current !== key;
     if (pendingUrl.current !== undefined) {
-      const u = pendingUrl.current;
+      const u = pendingUrl.current.url;
       pendingUrl.current = undefined;
       shownFor.current = key;
       openUrl(u);
@@ -538,7 +539,7 @@ export function ServerBrowser({
       else if (!mine.length && manual && taskId && openedFor.current !== taskId) openUrl(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, taskId, manual]);
+  }, [state, taskId, manual, startUrl, openSeq]);
 
   // Re-fit when the picture area changes size: the window, the phone rotating or a banner opening.
   useEffect(() => {
