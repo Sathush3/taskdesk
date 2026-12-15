@@ -9,7 +9,7 @@ import { AreaSelect, type Rect } from './AreaSelect.tsx';
 import { PICK_NOTE_EVENT, PICKED_EVENT, type PickedDetail, type PickNoteDetail } from './Artifact.tsx';
 import type { Picked as PagePick } from './picker.ts';
 import { CloseButton, Surface } from './surface.tsx';
-import { tabForUrl } from './tabpick.ts';
+import { browserTabsReady, tabForUrl } from './tabpick.ts';
 import { altGrText } from './keys.ts';
 import { isTyping } from './typing.ts';
 import { recordCant } from './undo.ts';
@@ -523,8 +523,7 @@ export function ServerBrowser({
   const shownFor = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (pendingUrl.current && pendingUrl.current.task !== taskId) pendingUrl.current = undefined;
-    // The last tab list stays visible during reconnect. Wait for the new socket's list before sending.
-    if (!state || ws.current?.readyState !== WebSocket.OPEN || tabsFrom.current !== ws.current) return;
+    if (!state || !browserTabsReady(ws.current, tabsFrom.current)) return;
     const mine = tabsOf(state, taskId);
     const key = `${taskId}|${manual}`; // ⇧B on a task is a new step too (opens a tab for it)
     const firstTime = shownFor.current !== key;
